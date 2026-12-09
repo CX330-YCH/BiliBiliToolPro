@@ -1,4 +1,5 @@
 ﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.Logging;
 using Ray.BiliBiliTool.Domain;
 using Ray.BiliBiliTool.Infrastructure.EF;
@@ -37,7 +38,9 @@ namespace BlazingQuartz.Core.History
             CancellationToken cancelToken = default
         )
         {
-            DateTime oldDate = DateTime.UtcNow.Date.AddDays(-(daysToKeep + 1));
+            var cutoff = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(-(daysToKeep + 1)));
+            // Match the DateTimeOffset converter used by BiliDbContext's SQLite model.
+            var oldDate = new DateTimeOffsetToBinaryConverter().ConvertToProvider(cutoff)!;
 
             IEnumerable<object> parameters = new List<object> { oldDate };
             return await _dbContext.Database.ExecuteSqlRawAsync(

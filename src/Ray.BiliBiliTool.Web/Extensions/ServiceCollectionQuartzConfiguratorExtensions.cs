@@ -20,6 +20,8 @@ public static class ServiceCollectionQuartzConfiguratorExtensions
 
         services.AddQuartz(q =>
         {
+            _ = ScheduledTaskRandomDelay.MaxMinutes(configuration, nameof(DailyJob));
+            q.AddTriggerListener<ScheduledTaskRandomDelay>();
             q.UsePersistentStore(storeOptions =>
             {
                 storeOptions.UseSqlite(sqliteConnStr);

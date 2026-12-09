@@ -1,0 +1,102 @@
+name: Build random-delay Web image
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "test/**"
+      - "Dockerfile"
+      - "Directory.Packages.props"
+      - "global.json"
+      - ".github/workflows/build-random-delay-image.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: random-delay-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HUSKY: "0"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  test:
+    name: Offline regression tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore
+        run: dotnet restore Ray.BiliBiliTool.sln
+      - name: Test without external accounts
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          ALL_PROXY: http://127.0.0.1:9
+        run: dotnet test Ray.BiliBiliTool.sln --no-restore -c Release -m:1 --filter "Category!=External" --nologo
+
+  image:
+    name: Build and publish Linux x64 image
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/bilitool-web" >> "$GITHUB_ENV"
+      - name: Build Web image
+        run: |
+          docker build --build-arg VERSION=0.0.0-randomdelay.${{ github.run_number }} \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            -t "$IMAGE:random-delay-120" -t "$IMAGE:sha-${{ github.sha }}" .
+      - name: Smoke test published Web panel
+        run: |
+          set -euo pipefail
+          docker run -d --name bilitool-smoke -p 127.0.0.1:8080:8080 -e TZ=Asia/Shanghai "$IMAGE:random-delay-120"
+          trap 'docker logs bilitool-smoke; docker rm -f bilitool-smoke' EXIT
+          ready=false
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/login -o /dev/null; then
+              ready=true
+              break
+            fi
+            sleep 2
+          done
+          "$ready"
+          curl -fsS http://127.0.0.1:8080/_framework/blazor.web.js -o /dev/null
+          docker exec bilitool-smoke test -f /app/runtimes/linux-x64/native/libe_sqlite3.so
+      - name: Authenticate to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish image
+        run: |
+          docker push "$IMAGE:random-delay-120"
+          docker push "$IMAGE:sha-${{ github.sha }}"
+      - name: Export portable image
+        run: |
+          docker save "$IMAGE:random-delay-120" | gzip -1 > "$RUNNER_TEMP/bilitool-web.tar.gz"
+          cd "$RUNNER_TEMP"
+          sha256sum bilitool-web.tar.gz > bilitool-web.tar.gz.sha256
+      - name: Save image artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bilitool-web-linux-amd64
+          path: |
+            ${{ runner.temp }}/bilitool-web.tar.gz
+            ${{ runner.temp }}/bilitool-web.tar.gz.sha256
+          compression-level: 0
+          retention-days: 14

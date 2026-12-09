@@ -6,6 +6,7 @@ using Serilog.Context;
 
 namespace Ray.BiliBiliTool.Web.Jobs;
 
+[DisallowConcurrentExecution]
 public abstract class BaseJob<TJob>(
     ILogger<TJob> logger,
     ITaskFailureBatchMonitor? failureMonitor = null
@@ -19,9 +20,15 @@ public abstract class BaseJob<TJob>(
         CancellationToken cancellationToken
     )
     {
-        // Quartz creates a one-off simple trigger for the panel's run-now action.
+        using var executionLease = await TaskExecutionGate.EnterAsync(
+            new JobKey(typeof(TJob).Name, Constants.BiliJobGroup),
+            cancellationToken
+        );
+
+        // Deferred scheduled runs retain scheduled failure notifications.
         using var notificationScope = new TaskFailureNotificationScope(
             suppress: context.Trigger is not ICronTrigger
+                && !ScheduledTaskRandomDelay.IsDeferred(context.Trigger)
         );
         using var failureBatch = TaskFailureNotificationScope.IsSuppressed
             ? null

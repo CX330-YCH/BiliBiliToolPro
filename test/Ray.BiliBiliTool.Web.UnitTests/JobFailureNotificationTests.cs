@@ -9,17 +9,23 @@ namespace Ray.BiliBiliTool.Web.UnitTests;
 public class JobFailureNotificationTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task JobExceptions_NotifyOnlyForCronExecutions(bool scheduled)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task JobExceptions_NotifyOnlyForScheduledExecutions(bool cron, bool deferred)
     {
         var monitor = new CaptureMonitor();
         var service = new FailingDailyTask();
         var job = new DailyJob(NullLogger<DailyJob>.Instance, service, monitor);
         var context = DispatchProxy.Create<IJobExecutionContext, ContextProxy>();
-        ((ContextProxy)(object)context).Trigger = scheduled
+        var scheduled = cron || deferred;
+        ((ContextProxy)(object)context).Trigger = cron
             ? TriggerBuilder.Create().WithCronSchedule("0 0 8 * * ?").Build()
-            : TriggerBuilder.Create().WithSimpleSchedule(s => s.WithRepeatCount(0)).Build();
+            : TriggerBuilder
+                .Create()
+                .UsingJobData(ScheduledTaskRandomDelay.DeferredKey, deferred)
+                .WithSimpleSchedule(s => s.WithRepeatCount(0))
+                .Build();
         await job.Execute(context, default);
         Assert.Equal(!scheduled, service.Suppressed);
         Assert.Equal(scheduled ? 1 : 0, monitor.Batches);

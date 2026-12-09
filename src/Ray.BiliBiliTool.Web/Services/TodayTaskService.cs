@@ -142,7 +142,7 @@ public class TodayTaskService(
                                 || !donationOptions.ShouldSkipCoinDonation(profile?.Level)
                             ),
                         HasFireTimeToday = due.HasFireTimeToday,
-                        IsPastDueTime = due.IsPastDueTime,
+                        IsPastDueTime = due.IsPastDueTime || taskRecords.Count > 0,
                         BiliReward = biliReward,
                         BiliQueryFailed = isBiliItem && !pending && biliQueryFailed,
                         Records = taskRecords,
@@ -165,7 +165,9 @@ public class TodayTaskService(
                             AttemptedToday = taskRecords.Count > 0,
                             IsBiliPending = pending,
                             CanAutoRedo =
-                                !pending && TaskStatusEvaluator.CanAutoRedo(ctx, evaluated),
+                                !pending
+                                && due.IsPastDueTime
+                                && TaskStatusEvaluator.CanAutoRedo(ctx, evaluated),
                         }
                     );
                 }
@@ -203,6 +205,30 @@ public class TodayTaskService(
         await RedoLock.WaitAsync(cancellationToken);
         try
         {
+            var jobKey = new JobKey(task.JobName, Constants.BiliJobGroup);
+            using var executionLease = await TaskExecutionGate.EnterAsync(
+                jobKey,
+                cancellationToken
+            );
+            if (
+                trigger == TaskRecordTrigger.Auto
+                && ScheduledTaskRandomDelay.MaxMinutes(configuration, task.JobName) > 0
+            )
+            {
+                var scheduler = await schedulerFactory.GetScheduler(cancellationToken);
+                var triggers = await scheduler.GetTriggersOfJob(jobKey, cancellationToken);
+                var cron = triggers.OfType<ICronTrigger>().FirstOrDefault()?.CronExpressionString;
+                var grace =
+                    TaskDueTimeCalculator.DefaultGrace
+                    + TimeSpan.FromMinutes(
+                        ScheduledTaskRandomDelay.MaxMinutes(configuration, task.JobName)
+                    );
+                if (
+                    triggers.Any(ScheduledTaskRandomDelay.IsDeferred)
+                    || !TaskDueTimeCalculator.IsDue(cron, DateTimeOffset.Now, grace)
+                )
+                    return new TaskRedoResultDto(false, "任务仍在随机执行窗口内，跳过自动补做");
+            }
             return await ExecuteAndRecordAsync(userId, task, item, trigger, cancellationToken);
         }
         finally
@@ -406,9 +432,14 @@ public class TodayTaskService(
             }
 
             var fireTimes = TaskDueTimeCalculator.GetFireTimesOfDay(cron, now);
+            var grace =
+                TaskDueTimeCalculator.DefaultGrace
+                + TimeSpan.FromMinutes(
+                    ScheduledTaskRandomDelay.MaxMinutes(configuration, task.JobName)
+                );
             result[task.JobName] = new DueInfo(
                 fireTimes.Count > 0,
-                TaskDueTimeCalculator.IsDue(cron, now)
+                TaskDueTimeCalculator.IsDue(cron, now, grace)
             );
         }
 
